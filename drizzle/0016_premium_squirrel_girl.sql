@@ -1,0 +1,1 @@
+ALTER TABLE "routines" ADD COLUMN "manual_approval" boolean DEFAULT false NOT NULL;

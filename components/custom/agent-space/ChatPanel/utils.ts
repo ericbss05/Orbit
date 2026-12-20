@@ -2,12 +2,14 @@ import type { MessageType } from "@/type/Message"
 
 export type MessageGroup = { role: MessageType["role"]; items: MessageType[] }
 
-export function getWelcomeMessages(): MessageType[] {
+export function getWelcomeMessages(channelId?: string): MessageType[] {
   return [
     {
       id: "welcome",
       role: "agent",
-      content: `Hello! I am Agent, How can I help you today?`,
+      content: channelId
+        ? "Welcome to this channel! Write a message, or mention an agent with @Name (or @all) to choose who answers."
+        : `Hello! I am Agent, How can I help you today?`,
       time: new Date().toISOString(),
     },
   ]

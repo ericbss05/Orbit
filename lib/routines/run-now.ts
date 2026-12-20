@@ -43,13 +43,13 @@ export async function triggerRoutineRunNow({
     .where(
       and(
         eq(RoutineExecutions.routineId, routineId),
-        inArray(RoutineExecutions.status, ["queued", "running"])
+        inArray(RoutineExecutions.status, ["queued", "running", "awaiting_approval"])
       )
     )
     .orderBy(desc(RoutineExecutions.queuedAt))
     .limit(10);
   const activeExecution = activeExecutions.find((execution) =>
-    execution.status === "running" || execution.scheduledFor.getTime() <= Date.now()
+    execution.status === "running" || execution.status === "awaiting_approval" || execution.scheduledFor.getTime() <= Date.now()
   );
 
   if (activeExecution) {

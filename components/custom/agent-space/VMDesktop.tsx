@@ -19,8 +19,11 @@ const CARD_BACKGROUND_URL =
 
 type VmStatus = "active" | "inactive" | "paused" | "unconfigured" | "error"
 
-export function VMDesktop() {
-  const { agentConfig, setAgentConfig } = useContext(AgentConfigContext)
+/** `channelId` : ordinateur commun d'un groupe d'agents ; sinon, ordinateur de l'agent de la conversation. */
+export function VMDesktop({ channelId }: { channelId?: string } = {}) {
+  // Dans un channel il n'y a pas de provider : le contexte vaut null et seul `channelId` sert.
+  const { agentConfig, setAgentConfig } = useContext(AgentConfigContext) ?? {}
+  const [groupHasSandbox, setGroupHasSandbox] = useState(false)
   const [status, setStatus] = useState<VmStatus>("inactive")
   const [streamUrl, setStreamUrl] = useState<string | null>(null)
   const [isOpen, setIsOpen] = useState(false)
@@ -28,9 +31,11 @@ export function VMDesktop() {
   const [message, setMessage] = useState<string | null>(null)
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const agentId = agentConfig?.agentId
-  const hasSandbox = Boolean(agentConfig?.e2bSandboxId)
-
+  // L'identifiant de la cible : le groupe, ou l'agent.
+  const agentId = channelId ?? agentConfig?.agentId
+  const target = channelId ? { channelId } : { agentId: agentConfig?.agentId }
+  const hasSandbox = channelId ? groupHasSandbox : Boolean(agentConfig?.e2bSandboxId)
+  
   const clearIdleTimer = () => {
     if (idleTimerRef.current) {
       clearTimeout(idleTimerRef.current)
@@ -43,15 +48,16 @@ export function VMDesktop() {
 
     try {
       const result = await axios.post("/api/agent/vm", {
-        agentId,
+        ...target,
         action: "pause",
       })
       setStatus(result.data.status ?? "paused")
+      if (result.data.status === "paused") setGroupHasSandbox(true)
       setStreamUrl(null)
       setIsOpen(false)
 
       if (result.data.agentConfig) {
-        setAgentConfig(result.data.agentConfig)
+        setAgentConfig?.(result.data.agentConfig)
       }
     } catch (error: any) {
       setStatus("error")
@@ -73,9 +79,10 @@ export function VMDesktop() {
     if (!agentId) return
 
     try {
-      const result = await axios.get(`/api/agent/vm?agentId=${agentId}`)
+      const result = await axios.get("/api/agent/vm", { params: target })
       const nextStatus = result.data.status ?? "inactive"
       setStatus(nextStatus)
+      setGroupHasSandbox(Boolean(result.data.sandboxId))
 
       if (result.data.configured === false) {
         setStatus("unconfigured")
@@ -99,16 +106,17 @@ export function VMDesktop() {
 
     try {
       const result = await axios.post("/api/agent/vm", {
-        agentId,
+        ...target,
         action: "activate",
       })
 
       setStatus(result.data.status ?? "active")
+      setGroupHasSandbox(true)
       setStreamUrl(result.data.streamUrl)
       setIsOpen(openFullscreen)
 
       if (result.data.agentConfig) {
-        setAgentConfig(result.data.agentConfig)
+        setAgentConfig?.(result.data.agentConfig)
       }
     } catch (error: any) {
       setStatus(error?.response?.data?.configured === false ? "unconfigured" : "error")
@@ -270,8 +278,8 @@ export function VMDesktop() {
                 {status === "active"
                   ? "Click preview to open full screen"
                   : hasSandbox
-                    ? "Reconnect to this agent VM"
-                    : "Click to activate this agent VM"}
+                    ? `Reconnect to ${channelId ? "the group" : "this agent"} VM`
+                    : `Click to activate ${channelId ? "the group" : "this agent"} VM`}
               </p>
             </div>
           </div>
@@ -348,7 +356,7 @@ export function VMDesktop() {
           </div>
 
           <DialogDescription className="sr-only">
-            Bureau distant de la machine virtuelle de l&apos;agent
+            Bureau distant de la machine virtuelle de {channelId ? "ce groupe" : "l'agent"}
           </DialogDescription>
 
           <div className="min-h-0 flex-1 bg-black">

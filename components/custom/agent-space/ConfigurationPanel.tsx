@@ -12,15 +12,21 @@ import { ScheduleTab } from "./ScheduleTab"
 import { VMDesktop } from "./VMDesktop"
 import { AgentConfigDialog } from "./AgentConfigDialog"
 import { useState } from "react"
+import { PendingApprovals } from "./PendingApprovals"
+import type { PendingApproval } from "./ChatPanel/hooks/usePendingApprovals"
 
 type ConfigurationPanelProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
+  approvals: PendingApproval[]
+  onApprovalsChanged: () => void
 }
 
 export function ConfigurationPanel({
   open,
   onOpenChange,
+  approvals,
+  onApprovalsChanged,
 }: ConfigurationPanelProps) {
   const [isConfigDialogOpen, setIsConfigDialogOpen] = useState(false)
 
@@ -38,10 +44,10 @@ export function ConfigurationPanel({
         <div className="flex h-[72px] shrink-0 items-center justify-between border-b pl-5 pr-4">
           <div>
             <h2 className="text-sm font-semibold">
-              Agent Configuration
+              Réglages de l&apos;agent
             </h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Customize how your agent works
+              Bureau virtuel et routines
             </p>
           </div>
 
@@ -51,7 +57,7 @@ export function ConfigurationPanel({
                 <TooltipTrigger
                   render={
                     <Button
-                      aria-label="Open agent configuration"
+                      aria-label="Ouvrir les réglages détaillés"
                       className="size-9 shrink-0 rounded-full"
                       onClick={() => setIsConfigDialogOpen(true)}
                       size="icon"
@@ -63,14 +69,14 @@ export function ConfigurationPanel({
                 </TooltipTrigger>
 
                 <TooltipContent>
-                  Configure
+                  Instructions, outils, mémoire
                 </TooltipContent>
               </Tooltip>
             </TooltipProvider>
 
             {/* Collapse */}
             <Button
-              aria-label="Close configuration"
+              aria-label="Fermer les réglages"
               size="icon"
               variant="ghost"
               className="size-9"
@@ -84,6 +90,7 @@ export function ConfigurationPanel({
         {/* Content */}
         <div className="flex-1 overflow-y-auto">
           <div className="p-5">
+            <PendingApprovals approvals={approvals} onDecided={onApprovalsChanged} />
             <VMDesktop />
             <ScheduleTab />
           </div>

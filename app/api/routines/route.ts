@@ -1,9 +1,9 @@
 import { authOptions } from "@/app/api/auth/[...nextauth]/route";
-import { AgentConfig, db, RoutineExecutions, Routines, Tools } from "@/db";
+import { AgentConfig, ChannelAgents, Channels, db, RoutineExecutions, Routines, Tools } from "@/db";
 import { getActiveConnectedAccounts } from "@/lib/composio/service";
 import { routineSchema } from "@/lib/openai/agent-response-schema";
 import { getNextRunAt, normalizeRoutineSchedule } from "@/lib/routines/schedule";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { getServerSession } from "next-auth";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
@@ -12,6 +12,8 @@ const createRoutineSchema = z.object({
   agentId: z.string().min(1),
   routine: routineSchema,
   messageId: z.string().min(1).optional(),
+  // Routine créée dans un groupe : elle appartient au groupe, pas à l'agent.
+  channelId: z.string().min(1).optional(),
 });
 
 const updateRoutineSchema = z.object({
@@ -130,7 +132,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const { agentId, routine, messageId } = parsed.data;
+  const { agentId, routine, messageId, channelId } = parsed.data;
   const normalizedRoutine = {
     ...routine,
     schedule: normalizeRoutineSchedule(routine.schedule),
@@ -139,6 +141,17 @@ export async function POST(req: NextRequest) {
 
   if (!agent) {
     return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+  }
+
+  // L'agent exécutant doit être membre du groupe.
+  if (channelId) {
+    const [member] = await db
+      .select({ agentId: ChannelAgents.agentId })
+      .from(ChannelAgents)
+      .innerJoin(Channels, eq(Channels.id, ChannelAgents.channelId))
+      .where(and(eq(Channels.id, channelId), eq(Channels.userEmail, session.user.email), eq(ChannelAgents.agentId, agentId)))
+      .limit(1);
+    if (!member) return NextResponse.json({ error: "Channel not found" }, { status: 404 });
   }
 
   const prepared = await prepareRoutine(normalizedRoutine, session.user.email);
@@ -156,6 +169,7 @@ export async function POST(req: NextRequest) {
       .values({
         id: routineId,
         agentId,
+        channelId: channelId ?? null,
         userEmail: session.user.email,
         messageId: messageId ?? null,
         name: normalizedRoutine.name,
@@ -163,6 +177,7 @@ export async function POST(req: NextRequest) {
         instructions: normalizedRoutine.instructions,
         schedule: normalizedRoutine.schedule,
         tools: prepared.normalizedTools,
+        manualApproval: normalizedRoutine.manualApproval,
         nextRunAt: prepared.nextRunAt,
       })
       .returning();
@@ -267,6 +282,7 @@ export async function PATCH(req: NextRequest) {
       instructions: normalizedRoutine.instructions,
       schedule: normalizedRoutine.schedule,
       tools: prepared.normalizedTools,
+      manualApproval: normalizedRoutine.manualApproval,
       nextRunAt: prepared.nextRunAt,
       isActive: true,
     })
@@ -322,8 +338,17 @@ export async function GET(req: NextRequest) {
   }
 
   const agentId = req.nextUrl.searchParams.get("agentId");
-  if (!agentId) {
+  const channelId = req.nextUrl.searchParams.get("channelId");
+  if (!agentId && !channelId) {
     return NextResponse.json({ error: "Missing agentId" }, { status: 400 });
+  }
+
+  // Les routines d'un groupe sont celles du groupe ; celles d'un agent sont ses routines personnelles :
+  // les deux listes sont indépendantes.
+  if (channelId) {
+    const [channel] = await db.select({ id: Channels.id }).from(Channels)
+      .where(and(eq(Channels.id, channelId), eq(Channels.userEmail, session.user.email))).limit(1);
+    if (!channel) return NextResponse.json({ error: "Channel not found" }, { status: 404 });
   }
 
   const routines = await db
@@ -331,11 +356,21 @@ export async function GET(req: NextRequest) {
     .from(Routines)
     .where(
       and(
-        eq(Routines.agentId, agentId),
+        channelId ? eq(Routines.channelId, channelId) : eq(Routines.agentId, agentId!),
+        channelId ? undefined : isNull(Routines.channelId),
         eq(Routines.userEmail, session.user.email)
       )
     )
     .orderBy(desc(Routines.createdAt));
+
+  const agentIds = [...new Set(routines.map((r) => r.agentId))];
+  const agents = agentIds.length > 0
+    ? await db
+      .select({ agentId: AgentConfig.agentId, name: AgentConfig.name, agentImage: AgentConfig.agentImage })
+      .from(AgentConfig)
+      .where(inArray(AgentConfig.agentId, agentIds))
+    : [];
+  const agentById = new Map(agents.map((a) => [a.agentId, a]));
 
   const latestExecutions = routines.length > 0
     ? await db
@@ -361,6 +396,8 @@ export async function GET(req: NextRequest) {
         : latestExecution?.status;
       return {
         ...routine,
+        agentName: agentById.get(routine.agentId)?.name ?? null,
+        agentImage: agentById.get(routine.agentId)?.agentImage ?? null,
         executionStatus,
         latestExecutionId: latestExecution?.id ?? null,
         latestExecutionError: latestExecution?.error ?? null,

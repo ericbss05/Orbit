@@ -9,12 +9,18 @@ import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { useCallback, useEffect, useState } from "react"
 import { RoutineCard } from "./RoutineCard"
+import { TeamProposalCard } from "./TeamProposalCard"
+import { AttachmentList } from "./AttachmentList"
+import { PlanCard } from "./PlanCard"
+import { WebSearchCard } from "./WebSearchCard"
 import { ToolSuggestionCard } from "./ToolSuggestionCard"
 import { cn } from "@/lib/utils"
 
 type AgentResponseViewProps = {
   message: MessageType
   agentId: string
+  /** Conversation de groupe : la routine créée appartient au groupe. */
+  channelId?: string
   onSuggestedReply?: (value: string) => void
   onWorkflowResult?: (result: { response: MessageType["response"], toolCards?: MessageType["toolCards"] }) => void
   onRoutineSaved?: (routineId?: string) => void
@@ -22,7 +28,7 @@ type AgentResponseViewProps = {
 
 // Looks up whether a routine was already created from this message.
 // The lookup is skipped entirely when the message has no routine card.
-function useSavedRoutine(agentId: string, messageId: string | undefined, enabled: boolean) {
+function useSavedRoutine(agentId: string, channelId: string | undefined, messageId: string | undefined, enabled: boolean) {
   const shouldLoad = enabled && Boolean(messageId)
   const [state, setState] = useState<{ loaded: boolean; routineId?: string }>({
     loaded: !shouldLoad,
@@ -32,14 +38,14 @@ function useSavedRoutine(agentId: string, messageId: string | undefined, enabled
     if (!shouldLoad) return
 
     try {
-      const { data } = await axios.get("/api/routines", { params: { agentId } })
+      const { data } = await axios.get("/api/routines", { params: channelId ? { channelId } : { agentId } })
       const found = (data.routines as { id: string; messageId: string | null }[])
         .find((routine) => routine.messageId === messageId)
       setState({ loaded: true, routineId: found?.id })
     } catch {
       setState({ loaded: true })
     }
-  }, [agentId, messageId, shouldLoad])
+  }, [agentId, channelId, messageId, shouldLoad])
 
   useEffect(() => {
     load()
@@ -53,12 +59,13 @@ function useSavedRoutine(agentId: string, messageId: string | undefined, enabled
 export function AgentResponseView({
   message,
   agentId,
+  channelId,
   onSuggestedReply,
   onWorkflowResult,
   onRoutineSaved,
 }: AgentResponseViewProps) {
   const response = message.response
-  const savedRoutine = useSavedRoutine(agentId, message.id, Boolean(response?.routine))
+  const savedRoutine = useSavedRoutine(agentId, channelId, message.id, Boolean(response?.routine))
 
   if (!response) {
     return <MarkdownMessage>{message.content}</MarkdownMessage>
@@ -112,6 +119,7 @@ export function AgentResponseView({
           // so the internal isCreated state is re-initialised.
           key={savedRoutine.routineId ?? "unsaved"}
           agentId={agentId}
+          channelId={channelId}
           routine={response.routine}
           toolCards={message.toolCards ?? []}
           routineId={message.editingRoutineId}
@@ -120,9 +128,28 @@ export function AgentResponseView({
           onSaved={() => onRoutineSaved?.(message.editingRoutineId)}
         />
       )}
+      {response.attachments?.length > 0 && <AttachmentList attachments={response.attachments} />}
+      {response.webSearch && <WebSearchCard info={response.webSearch} />}
+      {response.plan && (
+        <PlanCard
+          key={response.plan.planId ?? "plan"}
+          plan={response.plan}
+          agentId={agentId}
+          onFinished={(result) => onWorkflowResult?.(result)}
+        />
+      )}
+      {response.teamProposal && (
+        <TeamProposalCard
+          // Un message modifié par l'agent (nouvelle proposition) repart d'un état propre.
+          key={response.teamProposal.workflowId ?? "team"}
+          proposal={response.teamProposal}
+          agentId={agentId}
+        />
+      )}
       {response.confirmation && (
         <ConfirmationCard
           confirmation={response.confirmation}
+          agentId={agentId}
           onResult={onWorkflowResult}
         />
       )}
@@ -138,15 +165,21 @@ function formatToolName(tool: string) {
 
 function ConfirmationCard({
   confirmation,
+  agentId,
   onResult,
 }: {
   confirmation: NonNullable<NonNullable<MessageType["response"]>["confirmation"]>
+  agentId: string
   onResult?: AgentResponseViewProps["onWorkflowResult"]
 }) {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [decision, setDecision] = useState<"approved" | "rejected" | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [open, setOpen] = useState(false)
+  // Pause « connexion » : l'exécution reprend d'elle-même quand tous les outils demandés sont connectés.
+  const isConnection = confirmation.kind === "connection"
+  const [connected, setConnected] = useState<Set<string>>(new Set())
+  const [resumeFailed, setResumeFailed] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -171,7 +204,7 @@ function ConfirmationCard({
     }
   }, [confirmation.workflowId])
 
-  const decide = async (approved: boolean) => {
+  const decide = async (approved: boolean, always = false) => {
     setIsSubmitting(true)
     const targetDecision = approved ? "approved" : "rejected"
 
@@ -179,6 +212,7 @@ function ConfirmationCard({
       const { data } = await axios.post("/api/agent/workflows", {
         workflowId: confirmation.workflowId,
         approved,
+        always: approved && always,
       })
       setDecision(targetDecision)
       onResult?.(data)
@@ -193,6 +227,7 @@ function ConfirmationCard({
           type: "info",
         })
       } else {
+        if (isConnection) setResumeFailed(true)
         toast.add({
           title: "Unable to process confirmation",
           description: "The action was not executed. Please try again.",
@@ -203,6 +238,13 @@ function ConfirmationCard({
       setIsSubmitting(false)
     }
   }
+
+  const allConnected = isConnection && confirmation.connectTools.every((t) => connected.has(t.slug))
+  useEffect(() => {
+    if (!allConnected || decision || isSubmitting || resumeFailed) return
+    void decide(true).then(() => undefined)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allConnected])
 
   if (!loaded) return null
 
@@ -229,10 +271,19 @@ function ConfirmationCard({
               <div className="mt-2.5 flex flex-wrap gap-1.5">
                 {confirmation.actions.map((action, index) => (
                   <span
-                    className="rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground"
                     key={`${action.tool}-${index}`}
                   >
-                    {formatToolName(action.tool)}
+                    {action.level != null && (
+                      <span
+                        title={`Niveau ${action.level}`}
+                        className={cn(
+                          "size-1.5 rounded-full",
+                          action.level === 3 ? "bg-red-500" : action.level === 2 ? "bg-amber-500" : "bg-emerald-500"
+                        )}
+                      />
+                    )}
+                    {action.label ?? formatToolName(action.tool)}
                   </span>
                 ))}
               </div>
@@ -261,7 +312,13 @@ function ConfirmationCard({
                     {confirmation.actions.map((action, index) => (
                       <li key={`${action.tool}-${index}`}>
                         <p className="text-[11px] font-medium">
-                          {formatToolName(action.tool)}
+                          {action.label ?? formatToolName(action.tool)}
+                          {action.level != null && (
+                            <span className="ml-1.5 font-normal text-muted-foreground">
+                              · niveau {action.level}
+                              {action.level === 3 ? " (autorisation stricte)" : ""}
+                            </span>
+                          )}
                         </p>
                         <p className="break-words font-mono text-[11px] leading-5 text-muted-foreground">
                           {action.summary}
@@ -275,6 +332,37 @@ function ConfirmationCard({
           )}
         </div>
       </div>
+
+      {isConnection && !decision && (
+        <div className="mt-3 space-y-2">
+          {confirmation.connectTools.map((tool) => (
+            <ToolSuggestionCard
+              key={tool.slug}
+              agentId={agentId}
+              tool={tool}
+              variant="compact"
+              onConnectionChange={(slug, isConnected) =>
+                setConnected((current) => {
+                  const next = new Set(current)
+                  if (isConnected) next.add(slug)
+                  else next.delete(slug)
+                  return next
+                })
+              }
+            />
+          ))}
+          {isSubmitting && (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin" /> Reprise de la tâche…
+            </p>
+          )}
+          {resumeFailed && (
+            <Button size="sm" variant="outline" onClick={() => decide(true)} disabled={isSubmitting}>
+              Reprendre la tâche
+            </Button>
+          )}
+        </div>
+      )}
 
       <div className="mt-3 flex items-center justify-end gap-2">
         {decision ? (
@@ -297,15 +385,29 @@ function ConfirmationCard({
             >
               Cancel
             </Button>
-            <Button
-              disabled={isSubmitting}
-              onClick={() => decide(true)}
-              size="sm"
-              className="rounded-full px-4"
-            >
-              {isSubmitting && <Loader2 className="animate-spin" />}
-              Confirm
-            </Button>
+            {confirmation.canAlwaysApprove && !isConnection && (
+              <Button
+                disabled={isSubmitting}
+                onClick={() => decide(true, true)}
+                size="sm"
+                variant="outline"
+                className="rounded-full px-3"
+                title="Ne plus demander pour ces actions, uniquement sur la mission en cours"
+              >
+                Toujours oui (cette mission)
+              </Button>
+            )}
+            {!isConnection && (
+              <Button
+                disabled={isSubmitting}
+                onClick={() => decide(true)}
+                size="sm"
+                className="rounded-full px-4"
+              >
+                {isSubmitting && <Loader2 className="animate-spin" />}
+                Confirm
+              </Button>
+            )}
           </>
         )}
       </div>

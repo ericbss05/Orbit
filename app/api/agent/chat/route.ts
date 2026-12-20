@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { NextRequest, NextResponse } from "next/server";
 import { authOptions } from "../../auth/[...nextauth]/route";
 import { getChatHistory, handleChatPost } from "@/lib/agent-chat/handle-chat";
+import { ndjsonResponse, wantsStream } from "@/lib/chat-stream";
 
 export async function GET(req: NextRequest) {
     const session = await getServerSession(authOptions);
@@ -16,6 +17,9 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
     const session = await getServerSession(authOptions);
     const payload = await req.json();
+    if (wantsStream(req)) {
+        return ndjsonResponse((onEvent) => handleChatPost(session?.user?.email, payload, onEvent));
+    }
     const { status, body } = await handleChatPost(session?.user?.email, payload);
     return NextResponse.json(body, { status });
 }

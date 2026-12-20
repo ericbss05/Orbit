@@ -1,8 +1,10 @@
+import { deleteScopeDocuments } from "@/lib/documents";
 import { getServerSession } from "next-auth";
 import { NextRequest, NextResponse } from "next/server";
 import { authOptions } from "../auth/[...nextauth]/route";
-import { AgentChatHistory, AgentConfig, AgentWorkflows, db, RoutineExecutions, Routines } from "@/db";
+import { AgentChatHistory, AgentConfig, AgentWorkflows, Channels, db, RoutineExecutions, Routines, Tools } from "@/db";
 import { and, desc, eq } from "drizzle-orm";
+import { createDefaultChannelForAgent } from "@/lib/channels";
 
 export async function POST(req: NextRequest) {
     const { agentId, name, description, agentImage } = await req.json();
@@ -21,7 +23,16 @@ export async function POST(req: NextRequest) {
         userEmail: session.user.email
     }).returning();
 
-    return NextResponse.json({ message: "Agent configuration saved successfully", agentConfig: newAgentConfig });
+    // Chaque nouvel agent obtient son propre channel (il en est l'agent principal).
+    // On peut ensuite créer d'autres channels avec ou sans lui.
+    let channelId: string | null = null;
+    try {
+        channelId = await createDefaultChannelForAgent({ agentId, name }, session.user.email);
+    } catch (error) {
+        console.error("Failed to create default channel for agent", error);
+    }
+
+    return NextResponse.json({ message: "Agent configuration saved successfully", agentConfig: newAgentConfig, channelId });
 }
 
 export async function GET(req: NextRequest) {
@@ -55,6 +66,8 @@ export async function GET(req: NextRequest) {
         description: AgentConfig.description,
         agentImage: AgentConfig.agentImage,
         tools: AgentConfig.tools,
+        toolAllowlist: AgentConfig.toolAllowlist,
+        parentAgentId: AgentConfig.parentAgentId,
         composioSessionId: AgentConfig.composioSessionId,
         e2bSandboxId: AgentConfig.e2bSandboxId,
         e2bSandboxStatus: AgentConfig.e2bSandboxStatus,
@@ -113,6 +126,14 @@ export async function PUT(req: NextRequest) {
     setIfDefined("description", typeof agentConfig.description === "string" ? agentConfig.description : null);
     setIfDefined("agentImage", typeof agentConfig.agentImage === "string" ? agentConfig.agentImage : null);
     setIfDefined("tools", agentConfig.tools ?? undefined);
+    if (agentConfig.toolAllowlist === null) {
+        updateValues.toolAllowlist = null;
+    } else if (Array.isArray(agentConfig.toolAllowlist)) {
+        const slugs: string[] = (agentConfig.toolAllowlist as unknown[]).filter((s): s is string => typeof s === "string");
+        const catalog = await db.select({ slug: Tools.slug }).from(Tools).where(eq(Tools.isActive, true));
+        const known = new Set(catalog.map((t) => t.slug.toLowerCase()));
+        updateValues.toolAllowlist = [...new Set(slugs)].filter((s) => known.has(s.toLowerCase()));
+    }
     setIfDefined("composioSessionId", typeof agentConfig.composioSessionId === "string" ? agentConfig.composioSessionId : null);
     setIfDefined("e2bSandboxId", typeof agentConfig.e2bSandboxId === "string" ? agentConfig.e2bSandboxId : null);
     setIfDefined("e2bSandboxStatus", typeof agentConfig.e2bSandboxStatus === "string" ? agentConfig.e2bSandboxStatus : null);
@@ -154,17 +175,28 @@ export async function DELETE(req: NextRequest) {
         return NextResponse.json({ error: "Agent configuration not found" }, { status: 404 });
     }
 
-    const routines = await db.select({ id: Routines.id }).from(Routines)
-        .where(and(eq(Routines.userEmail, session.user.email), eq(Routines.agentId, agentId)));
+    // L'agent part avec ses sous-agents (ils n'existent que pour lui).
+    const subAgents = await db.select({ agentId: AgentConfig.agentId }).from(AgentConfig)
+        .where(and(eq(AgentConfig.userEmail, session.user.email), eq(AgentConfig.parentAgentId, agentId)));
+    const ids = [agentId, ...subAgents.map((a) => a.agentId)];
 
-    await Promise.all([
-        ...routines.map((routine) => db.delete(RoutineExecutions).where(eq(RoutineExecutions.routineId, routine.id))),
-        db.delete(AgentChatHistory).where(and(eq(AgentChatHistory.userEmail, session.user.email), eq(AgentChatHistory.agentId, agentId))),
-        db.delete(AgentWorkflows).where(and(eq(AgentWorkflows.userEmail, session.user.email), eq(AgentWorkflows.agentId, agentId))),
-    ]);
+    for (const id of ids) {
+        const routines = await db.select({ id: Routines.id }).from(Routines)
+            .where(and(eq(Routines.userEmail, session.user.email), eq(Routines.agentId, id)));
 
-    await db.delete(Routines).where(and(eq(Routines.userEmail, session.user.email), eq(Routines.agentId, agentId)));
-    await db.delete(AgentConfig).where(and(eq(AgentConfig.userEmail, session.user.email), eq(AgentConfig.agentId, agentId)));
+        await Promise.all([
+            ...routines.map((routine) => db.delete(RoutineExecutions).where(eq(RoutineExecutions.routineId, routine.id))),
+            db.delete(AgentChatHistory).where(and(eq(AgentChatHistory.userEmail, session.user.email), eq(AgentChatHistory.agentId, id))),
+            db.delete(AgentWorkflows).where(and(eq(AgentWorkflows.userEmail, session.user.email), eq(AgentWorkflows.agentId, id))),
+        ]);
+
+        await db.delete(Routines).where(and(eq(Routines.userEmail, session.user.email), eq(Routines.agentId, id)));
+        // Un channel dont c'était l'agent principal retombe sur son premier membre.
+        await db.update(Channels).set({ mainAgentId: null })
+            .where(and(eq(Channels.userEmail, session.user.email), eq(Channels.mainAgentId, id)));
+        await db.delete(AgentConfig).where(and(eq(AgentConfig.userEmail, session.user.email), eq(AgentConfig.agentId, id)));
+        await deleteScopeDocuments({ kind: "agent", id });
+    }
 
     return NextResponse.json({ message: "Agent deleted successfully" });
 }

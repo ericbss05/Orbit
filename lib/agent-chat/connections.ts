@@ -3,45 +3,22 @@ import { eq } from "drizzle-orm";
 import { setAgentToolConnection } from "@/lib/agent-tools";
 import { getActiveConnectedAccounts, getOrCreateAgentSession } from "@/lib/composio/service";
 import { includesCatalogTool } from "./patterns";
+import { applyApprovalRules, excludedChatTools } from "./approval-policy";
+import { filterAllowedSlugs, parseToolAllowlist, restrictToolsToAllowlist } from "./tool-allowlist";
 
 export type ToolContext = Awaited<ReturnType<typeof loadToolContext>>;
 
-const excludedChatTools = new Set([
-    "COMPOSIO_MANAGE_CONNECTIONS",
-    "COMPOSIO_WAIT_FOR_CONNECTIONS",
-    "COMPOSIO_REMOTE_BASH_TOOL",
-    "COMPOSIO_REMOTE_WORKBENCH",
-]);
-const readOnlyAction = /(?:^|_)(?:GET|LIST|FETCH|SEARCH|FIND|READ|RETRIEVE|LOOKUP|QUERY|CHECK|VIEW)(?:_|$)/i;
-const mutatingAction = /(?:^|_)(?:SEND|POST|CREATE|DELETE|REMOVE|UPDATE|EDIT|WRITE|REPLY|INVITE|PUBLISH|UPLOAD|MOVE|ARCHIVE|CANCEL)(?:_|$)/i;
-
-function withApprovalRules(sessionTools: any[]) {
-    return sessionTools
-        .filter((tool: { name?: string }) => !excludedChatTools.has(tool.name ?? ""))
-        .map((tool: { name?: string }) => {
-            const toolName = tool.name ?? "";
-            if (toolName === "COMPOSIO_MULTI_EXECUTE_TOOL") {
-                return {
-                    ...tool,
-                    needsApproval: async (_ctx: unknown, args: { tools?: Array<{ tool_slug?: string }> }) =>
-                        (args.tools ?? []).some(({ tool_slug = "" }) =>
-                            mutatingAction.test(tool_slug) || !readOnlyAction.test(tool_slug)
-                        ),
-                };
-            }
-            return mutatingAction.test(toolName) || !readOnlyAction.test(toolName)
-                ? { ...tool, needsApproval: true }
-                : tool;
-        });
-}
+export { excludedChatTools };
 
 /** Le provider est la source de vérité : on découvre les comptes actifs, on lie à l'agent, on prépare les tools. */
 export async function loadToolContext(agentConfig: any, agentId: string, userEmail: string) {
     const tools = await db.select().from(Tools).where(eq(Tools.isActive, true));
     const activeAccounts = await getActiveConnectedAccounts(userEmail, tools.map((t) => t.slug));
-    const connectedToolSlugs = tools
-        .map((t) => t.slug)
-        .filter((slug) => Boolean(activeAccounts[slug.toLowerCase()]?.length));
+    const allowlist = parseToolAllowlist(agentConfig?.toolAllowlist);
+    const connectedToolSlugs = filterAllowedSlugs(
+        tools.map((t) => t.slug).filter((slug) => Boolean(activeAccounts[slug.toLowerCase()]?.length)),
+        allowlist
+    );
 
     await Promise.all(
         connectedToolSlugs.map((slug) => setAgentToolConnection(agentId, userEmail, slug, true))
@@ -55,7 +32,7 @@ export async function loadToolContext(agentConfig: any, agentId: string, userEma
             userEmail,
             connectedToolSlugs
         );
-        agentComposioTools = withApprovalRules(await agentComposioSession.tools());
+        agentComposioTools = restrictToolsToAllowlist(applyApprovalRules(await agentComposioSession.tools()), allowlist);
     }
 
     return { tools, activeAccounts, connectedToolSlugs, agentComposioTools, agentComposioSession };

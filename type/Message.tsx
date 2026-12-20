@@ -1,4 +1,5 @@
 import type { AgentResponse } from "@/lib/openai/agent-response-schema"
+import type { AttachmentInfo } from "@/lib/attachment-types"
 
 export type MessageType = {
     id: string
@@ -8,6 +9,12 @@ export type MessageType = {
     response?: AgentResponse
     toolCards?: ToolSuggestionCardData[]
     editingRoutineId?: string
+    /** Fichiers joints par l'utilisateur à ce message. */
+    attachments?: AttachmentInfo[]
+    /** Channels only: the agent that wrote this message. */
+    agentId?: string
+    agentName?: string
+    agentImage?: string | null
 }
 
 export type ToolSuggestionCardData = {

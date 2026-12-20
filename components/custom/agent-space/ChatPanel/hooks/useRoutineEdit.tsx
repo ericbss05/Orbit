@@ -29,29 +29,31 @@ function buildRoutineGreeting(routine: SavedRoutine): MessageType {
 /** Écoute l'évènement "routine-edit-requested" et gère la routine en cours d'édition. */
 export function useRoutineEdit(params: {
   agentId: string | string[] | undefined
+  channelId?: string
   setMessages: Dispatch<SetStateAction<MessageType[]>>
   setUserInput: (value: string) => void
   setEditingMessageId: (id: string | null) => void
   inputRef: RefObject<HTMLTextAreaElement | null>
 }) {
-  const { agentId, setMessages, setUserInput, setEditingMessageId, inputRef } = params
+  const { agentId, channelId, setMessages, setUserInput, setEditingMessageId, inputRef } = params
   const [editingRoutine, setEditingRoutine] = useState<SavedRoutine | null>(null)
 
   useEffect(() => {
     const startRoutineEdit = (event: Event) => {
       const detail = (event as CustomEvent<RoutineEditEventDetail>).detail
-      if (!detail || detail.agentId !== String(agentId)) return
+      if (!detail) return
+      if (channelId ? detail.channelId !== channelId : detail.channelId || detail.agentId !== String(agentId)) return
 
       setEditingRoutine(detail.routine)
       setEditingMessageId(null)
       setUserInput("")
-      setMessages((current) => [...current, buildRoutineGreeting(detail.routine)])
+      setMessages((current) => [...current, { ...buildRoutineGreeting(detail.routine), ...(channelId ? { agentId: detail.routine.agentId } : {}) }])
       window.setTimeout(() => inputRef.current?.focus(), 0)
     }
 
     window.addEventListener("routine-edit-requested", startRoutineEdit)
     return () => window.removeEventListener("routine-edit-requested", startRoutineEdit)
-  }, [agentId])
+  }, [agentId, channelId])
 
   return { editingRoutine, setEditingRoutine }
 }

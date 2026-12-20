@@ -1,7 +1,7 @@
 import { AuthProvider } from "@/components/session-provider";
 import "./globals.css";
 import type { Metadata } from "next";
-import { Figtree } from "next/font/google";
+import { Inter } from "next/font/google";
 import { Toaster } from "@/components/ui/toast";
 import { ThemeProvider } from "@/components/theme-provider";
 
@@ -57,7 +57,7 @@ export const metadata: Metadata = {
   },
 };
 
-const figtree = Figtree({ subsets: ["latin"] });
+const inter = Inter({ subsets: ["latin"] });
 
 export default function RootLayout({
   children,
@@ -66,11 +66,11 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body style={{ margin: 0, padding: 0 }} className={figtree.className}>
+      <body style={{ margin: 0, padding: 0 }} className={inter.className}>
         <AuthProvider>
           <ThemeProvider
             attribute="class"
-            defaultTheme="dark"
+            defaultTheme="system"
             enableSystem
             disableTransitionOnChange
           >

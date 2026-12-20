@@ -4,16 +4,17 @@ import type { MessageType } from "@/type/Message"
 /** Édition d'un message déjà envoyé (supprime ce message et les suivants à l'envoi). */
 export function useMessageEdit(params: {
   agentId: string | string[] | undefined
+  channelId?: string
   messages: MessageType[]
   loading: boolean
   setUserInput: (value: string) => void
   inputRef: RefObject<HTMLTextAreaElement | null>
 }) {
-  const { agentId, messages, loading, setUserInput, inputRef } = params
+  const { agentId, channelId, messages, loading, setUserInput, inputRef } = params
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
 
   // Changer d'agent annule l'édition en cours.
-  useEffect(() => setEditingMessageId(null), [agentId])
+  useEffect(() => setEditingMessageId(null), [agentId, channelId])
 
   // Ids supprimés à l'envoi : le message édité + tout ce qui suit.
   const pendingRemovalIds = useMemo(() => {

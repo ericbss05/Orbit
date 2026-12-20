@@ -62,10 +62,10 @@ export function AgentSettingsTab() {
       })
 
       toast.add({
-        title: nextActive ? "Agent resumed" : "Agent paused",
+        title: nextActive ? "Agent réactivé" : "Agent en pause",
         description: nextActive
-          ? "This agent is active again."
-          : "This agent is inactive until you resume it.",
+          ? "Cet agent est de nouveau actif."
+          : "Cet agent reste inactif jusqu'à sa réactivation.",
         type: "success",
       })
     } catch (error) {
@@ -74,8 +74,8 @@ export function AgentSettingsTab() {
         e2bSandboxStatus: previousStatus,
       }))
       toast.add({
-        title: "Could not update agent status",
-        description: getErrorMessage(error, "Please try again in a moment."),
+        title: "Impossible de changer l'état de l'agent",
+        description: getErrorMessage(error, "Réessayez dans un instant."),
         type: "error",
       })
     } finally {
@@ -94,8 +94,8 @@ export function AgentSettingsTab() {
       })
 
       toast.add({
-        title: "Agent deleted",
-        description: `${agentConfig.name} has been permanently deleted.`,
+        title: "Agent supprimé",
+        description: `${agentConfig.name} a été supprimé définitivement.`,
         type: "success",
       })
       setIsDeleteDialogOpen(false)
@@ -103,7 +103,7 @@ export function AgentSettingsTab() {
       router.refresh()
     } catch (error) {
       toast.add({
-        title: "Could not delete agent",
+        title: "Impossible de supprimer l'agent",
         description: getErrorMessage(error, "Please try again in a moment."),
         type: "error",
       })
@@ -115,9 +115,9 @@ export function AgentSettingsTab() {
   return (
     <div className="space-y-7">
       <div>
-        <h3 className="font-semibold">Agent management</h3>
+        <h3 className="font-semibold">Gestion de l'agent</h3>
         <p className="mt-1 text-xs leading-5 text-muted-foreground">
-          General options for this agent.
+          Options générales de cet agent.
         </p>
       </div>
 
@@ -133,9 +133,9 @@ export function AgentSettingsTab() {
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <p className="text-sm font-medium">Agent activity</p>
+                <p className="text-sm font-medium">Activité</p>
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                  Pause this agent to make it inactive until you resume it.
+                  Mettez l'agent en pause : il reste inactif jusqu'à sa réactivation.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -144,14 +144,14 @@ export function AgentSettingsTab() {
                   checked={isActive}
                   disabled={isUpdatingStatus || !agentConfig?.agentId}
                   onCheckedChange={updateAgentStatus}
-                  aria-label="Toggle agent activity"
+                  aria-label="Activer ou mettre l'agent en pause"
                 />
               </div>
             </div>
             <div className="mt-3 rounded-lg bg-muted/60 px-3 py-2 text-xs">
-              Current status:{" "}
+              État actuel :{" "}
               <span className="font-medium text-foreground">
-                {isActive ? "Active" : "Paused"}
+                {isActive ? "Actif" : "En pause"}
               </span>
             </div>
           </div>
@@ -159,34 +159,34 @@ export function AgentSettingsTab() {
       </div>
 
       <div className="rounded-xl border border-destructive/20 bg-destructive/[0.03] p-4">
-        <h3 className="text-sm font-semibold text-destructive">Danger Zone</h3>
+        <h3 className="text-sm font-semibold text-destructive">Zone de danger</h3>
         <p className="mt-1 text-xs leading-5 text-muted-foreground">
-          Permanently delete this agent, routines, workflows, and conversation history.
+          Supprime définitivement cet agent, ses routines, ses workflows et sa conversation.
         </p>
         <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
           <AlertDialogTrigger render={<Button className="mt-4" variant="destructive" />}>
             <Trash2 className="size-4" />
-            Delete Agent
+            Supprimer l'agent
           </AlertDialogTrigger>
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogMedia className="bg-destructive/10 text-destructive">
                 <TriangleAlert className="size-5" />
               </AlertDialogMedia>
-              <AlertDialogTitle>Delete {agentConfig?.name || "this agent"}?</AlertDialogTitle>
+              <AlertDialogTitle>Supprimer {agentConfig?.name || "cet agent"} ?</AlertDialogTitle>
               <AlertDialogDescription>
-                This action cannot be undone. The agent, its routines, workflow state, and chat history will be permanently removed.
+                Cette action est irréversible. L'agent, ses sous-agents, ses routines, ses workflows et sa conversation seront supprimés définitivement.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel disabled={isDeleting}>Cancel</AlertDialogCancel>
+              <AlertDialogCancel disabled={isDeleting}>Annuler</AlertDialogCancel>
               <AlertDialogAction
                 className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                 disabled={isDeleting}
                 onClick={deleteAgent}
               >
                 {isDeleting ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-                {isDeleting ? "Deleting..." : "Delete Agent"}
+                {isDeleting ? "Suppression…" : "Supprimer l'agent"}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

@@ -10,5 +10,6 @@ export type AgentConfigType = {
     e2bSandboxStatus?: "active" | "inactive" | "paused" | "error" | null,
     e2bLastActiveAt?: Date | string | null,
     e2bPausedAt?: Date | string | null,
-    tools: any
+    tools: any,
+    parentAgentId?: string | null
 }

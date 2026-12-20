@@ -6,12 +6,15 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
 import axios, { AxiosError } from "axios"
-import { CalendarDays, CheckCircle2, Clock3, Globe2, Loader2, Repeat2, Sparkles } from "lucide-react"
+import { CalendarDays, CheckCircle2, Clock3, Globe2, Loader2, Repeat2, ShieldCheck, Sparkles } from "lucide-react"
 import { useState } from "react"
 import { ToolSuggestionCard } from "./ToolSuggestionCard"
+import { routineLevel2Actions } from "@/lib/tool-actions/catalog"
+import { cn } from "@/lib/utils"
 
 type RoutineCardProps = {
   agentId: string
+  channelId?: string
   routine: RoutineDraft
   toolCards: ToolSuggestionCardData[]
   routineId?: string
@@ -49,6 +52,7 @@ function isValidRoutineTime(value: string) {
 
 export function RoutineCard({
   agentId,
+  channelId,
   routine,
   toolCards,
   routineId,
@@ -60,6 +64,11 @@ export function RoutineCard({
   const [isCreating, setIsCreating] = useState(false)
   const [isCreated, setIsCreated] = useState(Boolean(savedRoutineId))
   const [createdId, setCreatedId] = useState(savedRoutineId)
+  // Actions de niveau 2 que la routine risque d'utiliser : l'utilisateur choisit de les valider à la main ou non.
+  const level2Actions = routineLevel2Actions(routine.tools.map((t) => t.slug), routine.expectedActions)
+  const askManualApproval = level2Actions.length > 0
+  // null = pas encore répondu (en modification, on reprend le choix enregistré).
+  const [manualApproval, setManualApproval] = useState<boolean | null>(routineId ? routine.manualApproval : null)
   const cardsBySlug = new Map(
     tools.map((tool) => [tool.slug.toLowerCase(), tool])
   )
@@ -85,7 +94,7 @@ export function RoutineCard({
     && normalizedTimezone
     && (routine.schedule.frequency !== "weekly" || routine.schedule.weekDays.length > 0)
   )
-  const isReady = hasCompleteDetails && allConnected
+  const isReady = hasCompleteDetails && allConnected && (!askManualApproval || manualApproval !== null)
 
   const updateConnection = (slug: string, isConnected: boolean) => {
     setTools((current) =>
@@ -102,16 +111,17 @@ export function RoutineCard({
 
     try {
       const targetId = routineId ?? createdId
+      const routineToSave = { ...routine, manualApproval: askManualApproval && manualApproval === true }
 
       if (targetId) {
-        await axios.patch("/api/routines", { agentId, routineId: targetId, routine })
+        await axios.patch("/api/routines", { agentId, routineId: targetId, routine: routineToSave })
       } else {
-        const { data } = await axios.post("/api/routines", { agentId, routine, messageId })
+        const { data } = await axios.post("/api/routines", { agentId, channelId, routine: routineToSave, messageId })
         setCreatedId(data.routine.id)
       }
 
       setIsCreated(true)
-      window.dispatchEvent(new CustomEvent("routines-changed", { detail: { agentId } }))
+      window.dispatchEvent(new CustomEvent("routines-changed", { detail: { agentId, channelId } }))
       onSaved?.()
 
       toast.add({
@@ -215,6 +225,50 @@ export function RoutineCard({
           )}
         </div>
 
+        {askManualApproval && (
+          <div className="rounded-xl border bg-background p-3.5">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="mt-0.5 size-4 shrink-0 text-amber-600" />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium">Valider manuellement les actions de niveau 2 ?</p>
+                <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
+                  Si oui, la routine se met en pause avant chacune de ces actions et vous les validez dans le panneau de
+                  droite. Si non, elles s&apos;exécutent seules. Les actions de niveau 3 (envoi, suppression…) sont
+                  toujours validées à la main.
+                </p>
+                <ul className="mt-2 flex flex-wrap gap-1.5">
+                  {level2Actions.slice(0, 12).map((action) => (
+                    <li key={action.slug} className="rounded-full bg-muted px-2.5 py-0.5 text-[11px] text-muted-foreground">
+                      {action.label}
+                    </li>
+                  ))}
+                  {level2Actions.length > 12 && (
+                    <li className="px-1 text-[11px] text-muted-foreground">+{level2Actions.length - 12}</li>
+                  )}
+                </ul>
+                <div className="mt-3 inline-flex rounded-lg border p-0.5" role="radiogroup" aria-label="Validation manuelle">
+                  {([true, false] as const).map((value) => (
+                    <button
+                      key={String(value)}
+                      type="button"
+                      role="radio"
+                      aria-checked={manualApproval === value}
+                      disabled={isCreated}
+                      onClick={() => setManualApproval(value)}
+                      className={cn(
+                        "rounded-md px-4 py-1 text-sm transition-colors",
+                        manualApproval === value ? "bg-foreground text-background" : "text-muted-foreground hover:bg-muted"
+                      )}
+                    >
+                      {value ? "Oui" : "Non"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="flex items-center justify-between gap-3 border-t pt-4">
           <p className="text-xs leading-5 text-muted-foreground">
             {isCreated
@@ -223,7 +277,9 @@ export function RoutineCard({
                 ? "Vérifiez les détails, puis confirmez cette automatisation."
                 : !hasCompleteDetails
                   ? "L'agent a encore besoin de détails complets sur la planification."
-                  : "Connectez tous les outils requis pour continuer."}
+                  : !allConnected
+                    ? "Connectez tous les outils requis pour continuer."
+                    : "Choisissez si les actions de niveau 2 doivent être validées à la main."}
           </p>
 
           <Button

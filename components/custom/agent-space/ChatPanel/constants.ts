@@ -1,10 +1,3 @@
-export const THINKING_STEPS = [
-  "Reading your message",
-  "Thinking it through",
-  "Checking available tools",
-  "Preparing the answer",
-]
-
 // Long unbroken strings (URLs, hashes…) wrap instead of overflowing.
 export const WRAP = "break-words [overflow-wrap:anywhere] min-w-0"
 

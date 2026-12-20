@@ -1,14 +1,19 @@
-import { Agent, assistant, run, user } from "@openai/agents";
+import { currentAbortSignal } from "@/lib/chat-stream";
+import { Agent, RunState, assistant, run, user } from "@openai/agents";
 import { z } from "zod";
 import { createDesktopComputerTool } from "@/lib/e2b/agent-computer";
 import {
-    checkAndConsumeRequestLimit,
+    getTokenUsage,
+    recordTokens,
+    tokenLimitMessage,
+    tokensUsedBy,
     checkAndConsumeRoutineLimit,
 } from "@/lib/limits";
 import {
     AgentResponse,
     RoutineDraft,
     agentResponseSchema,
+    modelResponseSchema,
 } from "./agent-response-schema";
 import { getClarificationAnswer } from "./clarification-context";
 import {
@@ -70,6 +75,8 @@ export type Message = {
     role: "user" | "agent" | "assistant";
     content: string;
     response?: AgentResponse;
+    /** Parties image / PDF / texte préparées pour le modèle (cf. prepareModelMessages). */
+    modelParts?: any[];
 };
 
 const routineExecutionSchema = z.object({
@@ -81,6 +88,7 @@ const routineExecutionSchema = z.object({
 type VmDesktopContext = {
     agentId: string;
     userEmail: string;
+    channelId?: string | null;
 };
 
 function toolsetNeedsComputerModel(tools: any[]) {
@@ -99,7 +107,7 @@ export const createAgent = (
     name: string,
     instructions: string,
     tools: any[] = [],
-    outputType: typeof agentResponseSchema | "text" = agentResponseSchema
+    outputType: typeof modelResponseSchema | "text" = modelResponseSchema
 ) => {
     return new Agent({
         name,
@@ -125,28 +133,25 @@ export const executeAgentChat = async (
     planningOnly = false,
     editingRoutine: RoutineDraft | null = null,
     vmDesktopContext: VmDesktopContext | null = null,
-    userEmail: string
+    userEmail: string,
+    capabilities: { webSearch?: boolean; planning?: boolean; artifacts?: boolean; sandboxFiles?: boolean; memories?: string[]; knowledge?: string; sharedComputer?: boolean } = {}
 ) => {
     /*
      * ---------------------------------------------------------
-     * DAILY REQUEST LIMIT
+     * TOKEN LIMITS (5 hours + weekly)
      * ---------------------------------------------------------
      *
-     * One call to executeAgentChat = one request.
-     *
-     * This is counted before creating/running the OpenAI agent,
-     * so a blocked request never reaches OpenAI.
+     * Checked before creating/running the OpenAI agent, so a blocked
+     * request never reaches OpenAI. Actual usage is recorded after the run.
      */
-    const usageLimit = checkAndConsumeRequestLimit(userEmail);
+    const tokenUsage = await getTokenUsage(userEmail);
 
-    if (!usageLimit.allowed) {
+    if (tokenUsage.blocked) {
         return {
             response: agentResponseSchema.parse({
                 type: "message",
                 intent: "conversation",
-                message:
-                    `Vous avez atteint votre limite quotidienne de ${usageLimit.limit} requetes. ` +
-                    "Veuillez réessayer demain.",
+                message: tokenLimitMessage(tokenUsage, timezone),
                 questions: [],
                 suggestedTools: [],
                 routine: null,
@@ -185,14 +190,25 @@ export const executeAgentChat = async (
         timezone,
         planningOnly,
         editingRoutine,
-        Boolean(desktopTool)
+        Boolean(desktopTool),
+        {
+            // Préparer une routine : la recherche web (lecture seule) reste permise pour vérifier les sources.
+            webSearch: capabilities.webSearch,
+            planning: capabilities.planning && !planningOnly && !desktopTool,
+            artifacts: capabilities.artifacts && !planningOnly,
+            sandboxFiles: capabilities.sandboxFiles && !planningOnly,
+            memories: capabilities.memories,
+            knowledge: capabilities.knowledge,
+            sharedComputer: capabilities.sharedComputer,
+        }
     );
 
     const agent = createAgent(
         name,
         formattedInstructions,
-        planningOnly ? [] : runtimeTools,
-        desktopTool ? "text" : agentResponseSchema
+        // En préparation de routine, l'appelant ne fournit déjà que des outils en lecture seule.
+        runtimeTools,
+        desktopTool ? "text" : modelResponseSchema
     );
 
     /*
@@ -213,8 +229,9 @@ export const executeAgentChat = async (
                 ? serializeClarificationAnswer(clarification)
                 : msg.content;
 
-        return msg.role === "assistant" || msg.role === "agent"
-            ? assistant(content)
+        if (msg.role === "assistant" || msg.role === "agent") return assistant(content);
+        return msg.modelParts?.length && !clarification && !msg.response
+            ? user(msg.modelParts)
             : user(content);
     });
 
@@ -228,6 +245,7 @@ export const executeAgentChat = async (
 
     try {
         result = await run(agent, history, {
+            signal: currentAbortSignal(),
             maxTurns: desktopTool
                 ? MAX_COMPUTER_AGENT_TURNS
                 : MAX_AGENT_TURNS,
@@ -261,6 +279,8 @@ export const executeAgentChat = async (
             },
         });
     } catch (error: unknown) {
+        // Arrêt demandé par l'utilisateur : on ne fabrique pas de réponse de secours, rien n'est enregistré.
+        if (currentAbortSignal()?.aborted) throw error;
         console.error("OpenAI agent run failed", {
             agent: name,
             error,
@@ -275,6 +295,8 @@ export const executeAgentChat = async (
             pendingApproval: null,
         };
     }
+
+    await recordTokens(userEmail, tokensUsedBy(result));
 
     /*
      * ---------------------------------------------------------
@@ -374,41 +396,51 @@ export const executeAgentChat = async (
     }
 };
 
-export const executeRoutine = async (
-    name: string,
-    routineInstructions: string,
-    tools: any[],
-    timezone: string,
-    vmDesktopContext: VmDesktopContext | null = null,
-    userEmail: string
-) => {
-    /*
-     * ---------------------------------------------------------
-     * DAILY ROUTINE LIMIT
-     * ---------------------------------------------------------
-     *
-     * Each routine execution consumes one routine allowance.
-     *
-     * This is separate from the normal request limit.
-     *
-     * Daily limits:
-     * - 25 agent requests
-     * - 3 routine executions
-     */
-    const routineLimit =
-        checkAndConsumeRoutineLimit(userEmail);
+type RoutineExecutionResult = z.infer<typeof routineExecutionSchema>;
 
-    if (!routineLimit.allowed) {
-        throw new Error(
-            `You've reached your daily limit of ${routineLimit.limit} routines. Please try again tomorrow.`
-        );
+/** Une exécution de routine se termine, ou se met en PAUSE en attendant la validation d'actions. */
+export type RoutineRunOutcome =
+    | { kind: "done"; result: RoutineExecutionResult }
+    | { kind: "paused"; state: string; actions: Array<{ tool: string; arguments: string }> };
+
+/**
+ * Exécute (ou reprend) une routine. Si un outil exige une validation (`needsApproval`), l'exécution s'arrête
+ * proprement et renvoie son état sérialisé : l'appelant le conserve, puis le rejoue avec `resume` une fois la
+ * décision de l'utilisateur connue (les interruptions sont alors toutes approuvées).
+ */
+export const runRoutineAgent = async (p: {
+    name: string;
+    routineInstructions: string;
+    tools: any[];
+    timezone: string;
+    vmDesktopContext?: VmDesktopContext | null;
+    userEmail: string;
+    /** État sérialisé d'une exécution en pause : on la reprend au lieu d'en démarrer une. */
+    resume?: string | null;
+    /** Arrêt manuel : coupe l'agent en cours d'exécution. */
+    signal?: AbortSignal;
+}): Promise<RoutineRunOutcome> => {
+    const { name, routineInstructions, tools, timezone, userEmail } = p;
+    const vmDesktopContext = p.vmDesktopContext ?? null;
+
+    /*
+     * Limite quotidienne : une exécution consomme une routine, une seule fois (pas à la reprise).
+     * Les limites de tokens s'appliquent aussi.
+     */
+    if (!p.resume) {
+        const routineLimit = await checkAndConsumeRoutineLimit(userEmail);
+
+        if (!routineLimit.allowed) {
+            throw new Error(
+                `You've reached your daily limit of ${routineLimit.limit} routines. Please try again tomorrow.`
+            );
+        }
     }
 
-    /*
-     * ---------------------------------------------------------
-     * COMPUTER USE
-     * ---------------------------------------------------------
-     */
+    const routineTokens = await getTokenUsage(userEmail);
+    if (routineTokens.blocked) {
+        throw new Error(tokenLimitMessage(routineTokens));
+    }
 
     const desktopTool = vmDesktopContext
         ? createDesktopComputerTool(vmDesktopContext)
@@ -417,12 +449,6 @@ export const executeRoutine = async (
     const runtimeTools = desktopTool
         ? [...tools, desktopTool]
         : tools;
-
-    /*
-     * ---------------------------------------------------------
-     * ROUTINE AGENT
-     * ---------------------------------------------------------
-     */
 
     const agent = new Agent({
         name,
@@ -437,19 +463,34 @@ export const executeRoutine = async (
         ),
     });
 
-    /*
-     * ---------------------------------------------------------
-     * RUN ROUTINE
-     * ---------------------------------------------------------
-     */
+    let input: string | RunState<any, any> = "Run the approved routine now.";
+    let tokensBefore = 0;
 
-    const routineResult = await run(
-        agent,
-        "Run the approved routine now.",
-        {
-            maxTurns: desktopTool ? 30 : 12,
-        }
-    );
+    if (p.resume) {
+        const state = await RunState.fromString(agent, p.resume);
+        state.getInterruptions().forEach((interruption) => state.approve(interruption));
+        // L'état repris embarque l'usage déjà compté : on ne compte que le delta.
+        tokensBefore = tokensUsedBy({ state });
+        input = state;
+    }
+
+    const routineResult = await run(agent, input as any, {
+        maxTurns: desktopTool ? 30 : 12,
+        ...(p.signal ? { signal: p.signal } : {}),
+    });
+
+    await recordTokens(userEmail, tokensUsedBy(routineResult) - tokensBefore);
+
+    if (routineResult?.interruptions && routineResult.interruptions.length > 0) {
+        return {
+            kind: "paused",
+            state: routineResult.state.toString(),
+            actions: routineResult.interruptions.map((interruption) => ({
+                tool: interruption.name ?? "External action",
+                arguments: interruption.arguments ?? "{}",
+            })),
+        };
+    }
 
     if (!routineResult?.finalOutput) {
         throw new Error(
@@ -457,7 +498,21 @@ export const executeRoutine = async (
         );
     }
 
-    return routineExecutionSchema.parse(
-        routineResult.finalOutput
-    );
+    return { kind: "done", result: routineExecutionSchema.parse(routineResult.finalOutput) };
+};
+
+/** Exécution sans validation possible (tâches VM) : une pause n'a pas de sens ici. */
+export const executeRoutine = async (
+    name: string,
+    routineInstructions: string,
+    tools: any[],
+    timezone: string,
+    vmDesktopContext: VmDesktopContext | null = null,
+    userEmail: string
+) => {
+    const outcome = await runRoutineAgent({ name, routineInstructions, tools, timezone, vmDesktopContext, userEmail });
+    if (outcome.kind === "paused") {
+        throw new Error("This run needs a manual approval, which is not supported here.");
+    }
+    return outcome.result;
 };

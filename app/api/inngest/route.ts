@@ -2,6 +2,7 @@ import { serve } from 'inngest/next';
 import { inngest } from '@/lib/inngest/client';
 import {
   executeVmDesktopTask,
+  executeAgentPlan,
   executeRoutineExecution,
   scheduleRoutineExecutions,
 } from '@/lib/inngest/functions';
@@ -13,5 +14,6 @@ export const { GET, POST, PUT } = serve({
     scheduleRoutineExecutions,
     executeRoutineExecution,
     executeVmDesktopTask,
+    executeAgentPlan,
   ],
 });

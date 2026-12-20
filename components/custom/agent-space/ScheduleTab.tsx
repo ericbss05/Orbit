@@ -27,7 +27,7 @@ import {
 } from "@/components/ui/tooltip"
 import type { RoutineEditEventDetail, RoutinesChangedEventDetail, SavedRoutine } from "@/type/Routine"
 import axios from "axios"
-import { CalendarClock, Clock3, Loader2, MoreHorizontal, Pencil, Play, PowerOff, Repeat2, Trash2 } from "lucide-react"
+import { CalendarClock, Clock3, Loader2, MoreHorizontal, Pencil, Play, PowerOff, Repeat2, Square, Trash2 } from "lucide-react"
 import { useParams } from "next/navigation"
 import { useCallback, useEffect, useRef, useState } from "react"
 
@@ -96,8 +96,8 @@ export function ScheduleTab() {
     if (!agentId) return
 
     const handleRoutinesChanged = (event: Event) => {
-      const changedAgentId = (event as CustomEvent<RoutinesChangedEventDetail>).detail?.agentId
-      if (changedAgentId === agentId) loadRoutines()
+      const detail = (event as CustomEvent<RoutinesChangedEventDetail>).detail
+      if (detail?.agentId === agentId && !detail.channelId) loadRoutines()
     }
 
     loadRoutines()
@@ -219,6 +219,25 @@ export function ScheduleTab() {
     }
   }
 
+  const [stoppingId, setStoppingId] = useState<string | null>(null)
+  const stopRoutine = async (routine: SavedRoutine) => {
+    setStoppingId(routine.id)
+    try {
+      await axios.post("/api/routines/stop", { agentId, routineId: routine.id })
+      toast.add({ title: "Routine arrêtée", description: "Les actions déjà effectuées ne sont pas annulées.", type: "info" })
+      loadRoutines()
+      window.dispatchEvent(new CustomEvent("routines-changed", { detail: { agentId } }))
+    } catch (error) {
+      toast.add({
+        title: "Impossible d'arrêter la routine",
+        description: axios.isAxiosError(error) ? error.response?.data?.error ?? "Réessayez." : "Réessayez.",
+        type: "error",
+      })
+    } finally {
+      setStoppingId(null)
+    }
+  }
+
   const deactivateRoutine = async () => {
     if (!routineToDeactivate) return
     await setRoutineActiveState(routineToDeactivate.id, false)
@@ -280,6 +299,7 @@ export function ScheduleTab() {
         <ul className="divide-y overflow-hidden rounded-xl border bg-background">
           {routines.map((routine) => {
             const isRunning = Boolean(routine.executionStatus && runningStatuses.has(routine.executionStatus))
+            const canStop = isRunning || routine.executionStatus === "awaiting_approval"
 
             return (
               <li
@@ -319,6 +339,19 @@ export function ScheduleTab() {
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
+                  {canStop && (
+                    <Button
+                      aria-label={`Arrêter ${routine.name}`}
+                      title="Arrêter la routine"
+                      className="size-7"
+                      disabled={stoppingId === routine.id}
+                      onClick={() => void stopRoutine(routine)}
+                      size="icon"
+                      variant="ghost"
+                    >
+                      {stoppingId === routine.id ? <Loader2 className="animate-spin" /> : <Square className="fill-current" />}
+                    </Button>
+                  )}
                   <TooltipProvider>
                     <Tooltip>
                       <TooltipTrigger

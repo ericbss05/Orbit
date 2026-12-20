@@ -3,14 +3,14 @@
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import axios from "axios"
-import { CheckCircle2, Clock3, Loader2, RefreshCw, XCircle } from "lucide-react"
-import { useParams } from "next/navigation"
-import { useCallback, useEffect, useState } from "react"
+import { CheckCircle2, Clock3, Loader2, RefreshCw, XCircle, ShieldCheck } from "lucide-react"
+import { useCallback, useContext, useEffect, useState } from "react"
+import { AgentConfigContext } from "@/context/AgentConfigContext"
 
 type RoutineExecutionHistoryItem = {
   id: string
   routineName: string
-  status: "queued" | "running" | "completed" | "failed" | "skipped"
+  status: "queued" | "running" | "awaiting_approval" | "completed" | "failed" | "skipped" | "cancelled"
   outputSummary: string
   scheduledFor: string
   startedAt: string | null
@@ -18,7 +18,7 @@ type RoutineExecutionHistoryItem = {
   updatedAt: string
 }
 
-const runningStatuses = new Set(["queued", "running"])
+const runningStatuses = new Set(["queued", "running", "awaiting_approval"])
 
 function formatDateTime(value: string | null) {
   if (!value) return "Not completed"
@@ -39,11 +39,12 @@ function StatusIcon({ status }: { status: RoutineExecutionHistoryItem["status"] 
   if (status === "completed") return <CheckCircle2 className="size-3.5 text-emerald-600" />
   if (status === "failed") return <XCircle className="size-3.5 text-destructive" />
   if (status === "running" || status === "queued") return <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+  if (status === "awaiting_approval") return <ShieldCheck className="size-3.5 text-amber-600" />
   return <Clock3 className="size-3.5 text-muted-foreground" />
 }
 
 export function RoutineExecutionHistoryTab() {
-  const { agentId } = useParams<{ agentId: string }>()
+  const agentId: string | undefined = useContext(AgentConfigContext)?.agentConfig?.agentId
   const [executions, setExecutions] = useState<RoutineExecutionHistoryItem[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
@@ -129,7 +130,7 @@ export function RoutineExecutionHistoryTab() {
                   </div>
                 </div>
                 <Badge className="shrink-0 capitalize" variant={statusBadgeVariant(execution.status)}>
-                  {execution.status}
+                  {execution.status === "awaiting_approval" ? "à valider" : execution.status === "cancelled" ? "arrêtée" : execution.status}
                 </Badge>
               </div>
               <p className="mt-3 line-clamp-4 text-xs leading-5 text-muted-foreground">

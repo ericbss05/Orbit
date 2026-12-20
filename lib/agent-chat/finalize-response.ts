@@ -1,4 +1,6 @@
 import { setAgentToolConnection } from "@/lib/agent-tools";
+import { persistTeamProposal } from "@/lib/teams";
+import { persistPlanProposal } from "@/lib/plans";
 import { dedupeSuggestions, getAllUserText, includesCatalogTool, timePattern } from "./patterns";
 import type { ToolContext } from "./connections";
 
@@ -66,6 +68,7 @@ export async function finalizeAgentResponse(p: {
     answeredClarificationIds: Set<string>;
     agentId: string;
     userEmail: string;
+    plan: { allowed: boolean; channelId: string | null; toolAllowlist: unknown };
 }) {
     const { agentResponse, messages, latestUserText, ctx, editingRoutine, requestTimezone,
         answeredClarificationIds, agentId, userEmail } = p;
@@ -173,9 +176,35 @@ export async function finalizeAgentResponse(p: {
         };
     };
 
+    // 5. Proposition d'équipe : enregistrée en attente, rien n'est créé avant approbation.
+    const teamProposal = response.teamProposal
+        ? await persistTeamProposal({
+            proposal: response.teamProposal,
+            catalogSlugs: tools.filter((t) => t.isActive !== false).map((t) => t.slug),
+            agentId,
+            userEmail,
+            timezone: requestTimezone,
+        })
+        : null;
+
+    // 6. Plan complexe : enregistré en attente, il ne démarre qu'après approbation.
+    const plan = p.plan.allowed && response.plan
+        ? await persistPlanProposal({
+            plan: response.plan,
+            catalogSlugs: tools.filter((t) => t.isActive !== false).map((t) => t.slug),
+            toolAllowlist: p.plan.toolAllowlist,
+            agentId,
+            userEmail,
+            timezone: requestTimezone,
+            channelId: p.plan.channelId,
+        })
+        : null;
+
     return {
         response: {
             ...response,
+            teamProposal,
+            plan,
             suggestedTools: directSuggestions.map(createToolCard).filter((t: any) => !t.isConnected),
             routine: response.routine ? { ...response.routine, tools: routineSuggestions } : null,
         },

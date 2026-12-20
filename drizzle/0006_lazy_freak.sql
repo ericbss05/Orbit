@@ -1,0 +1,1 @@
+ALTER TABLE "channels" ADD COLUMN "main_agent_id" varchar;
